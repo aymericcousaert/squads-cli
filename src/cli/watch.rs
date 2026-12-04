@@ -647,11 +647,17 @@ fn event_line(ev: &TrouterEvent, time: &str) -> serde_json::Value {
     match ev {
         TrouterEvent::NewMessage(m) => message_line("message", m, time),
         TrouterEvent::MessageUpdate(m) => message_line("message_update", m, time),
-        TrouterEvent::Typing { chat_id, from } => serde_json::json!({
+        TrouterEvent::Typing {
+            chat_id,
+            from,
+            from_mri,
+        } => serde_json::json!({
             "event": "typing",
             "chat_id": chat_id,
             // Teams sends most Control/Typing frames with no display name.
             "from": from,
+            // Who is typing, which may be you on another device.
+            "from_mri": from_mri,
             "time": time,
             "source": "push",
         }),
@@ -880,8 +886,9 @@ mod tests {
             line(&TrouterEvent::Typing {
                 chat_id: "19:abc@thread.v2".to_string(),
                 from: String::new(),
+                from_mri: "8:orgid:00000000-0000-0000-0000-00000000ada0".to_string(),
             }),
-            r#"{"chat_id":"19:abc@thread.v2","event":"typing","from":"","source":"push","time":"2030-01-01T10:00:00+00:00"}"#
+            r#"{"chat_id":"19:abc@thread.v2","event":"typing","from":"","from_mri":"8:orgid:00000000-0000-0000-0000-00000000ada0","source":"push","time":"2030-01-01T10:00:00+00:00"}"#
         );
     }
 

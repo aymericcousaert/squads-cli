@@ -86,8 +86,14 @@ pub enum TrouterEvent {
         /// no horizon, which means "they read something" and nothing more.
         read_upto: i64,
     },
-    /// Someone is typing in a chat.
-    Typing { chat_id: String, from: String },
+    /// Someone is typing in a chat. `from_mri` is who, so a client can leave
+    /// out your own typing on another device, and name someone the frame
+    /// left unnamed.
+    Typing {
+        chat_id: String,
+        from: String,
+        from_mri: String,
+    },
     /// A user's availability changed.
     Presence {
         user_id: String,
@@ -595,6 +601,7 @@ fn parse_messaging(req: &Value, url: &str) -> Option<TrouterEvent> {
             Some(TrouterEvent::Typing {
                 chat_id,
                 from: from.to_string(),
+                from_mri: sender_mri(resource),
             })
         }
         ("RichText/Html" | "Text", "NewMessage") => {
@@ -613,18 +620,24 @@ fn parse_messaging(req: &Value, url: &str) -> Option<TrouterEvent> {
     }
 }
 
-/// Build a TrouterMessage from a message `resource` object.
-fn parse_message(resource: &Value, chat_id: String) -> TrouterMessage {
-    let field = |k: &str| resource[k].as_str().unwrap_or_default().to_string();
-    // `from` is a contacts URL on most events and a bare MRI on some, and an update
-    // may omit it entirely, so take the last path segment of whatever is there.
-    let from_mri = resource["from"]
+/// The sender's MRI. `from` is a contacts URL on most events and a bare MRI on
+/// some, so take the last path segment of whatever is there.
+fn sender_mri(resource: &Value) -> String {
+    resource["from"]
         .as_str()
         .unwrap_or_default()
         .rsplit('/')
         .next()
         .unwrap_or_default()
-        .to_string();
+        .to_string()
+}
+
+/// Build a TrouterMessage from a message `resource` object.
+fn parse_message(resource: &Value, chat_id: String) -> TrouterMessage {
+    let field = |k: &str| resource[k].as_str().unwrap_or_default().to_string();
+    // `from` is a contacts URL on most events and a bare MRI on some, and an update
+    // may omit it entirely, so take the last path segment of whatever is there.
+    let from_mri = sender_mri(resource);
     TrouterMessage {
         chat_id,
         from_mri,
@@ -938,12 +951,18 @@ mod tests {
                 "messagetype": "Control/Typing",
                 "conversationLink": LINK,
                 "imdisplayname": "Ada Fenwick",
+                "from": "https://emea.ng.msg.teams.microsoft.com/v1/users/ME/contacts/8:orgid:00000000-0000-0000-0000-00000000ada0",
             }),
         );
         match one(&req) {
-            Some(TrouterEvent::Typing { chat_id, from }) => {
+            Some(TrouterEvent::Typing {
+                chat_id,
+                from,
+                from_mri,
+            }) => {
                 assert_eq!(chat_id, "19:abc123@thread.v2");
                 assert_eq!(from, "Ada Fenwick");
+                assert_eq!(from_mri, "8:orgid:00000000-0000-0000-0000-00000000ada0");
             }
             other => panic!("expected Typing, got {other:?}"),
         }
