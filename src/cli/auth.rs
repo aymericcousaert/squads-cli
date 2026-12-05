@@ -249,7 +249,9 @@ async fn refresh(config: &Config) -> Result<()> {
 
     print_info("Refreshing tokens...");
 
-    // Getting a token will automatically refresh if needed
+    // Unexpired is not valid: the service revokes tokens early, so each one
+    // is minted again rather than trusted.
+    client.forget_access_tokens()?;
     match client.get_me().await {
         Ok(_) => {
             print_success("Tokens refreshed successfully");

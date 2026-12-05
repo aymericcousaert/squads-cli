@@ -65,6 +65,22 @@ impl TokenStore {
     pub fn skype_token(&self) -> Option<&AccessToken> {
         self.tokens.get("skype_token")
     }
+
+    /// A new sign-in. Every access token came from the old session, and the
+    /// service can revoke them with it however long they had left to run.
+    pub fn replace_refresh_token(&mut self, token: AccessToken) {
+        self.tokens.clear();
+        self.tokens.insert("refresh_token".to_string(), token);
+    }
+
+    /// Everything but the refresh token, which mints the rest again on demand.
+    pub fn forget_access_tokens(&mut self) {
+        self.tokens.retain(|key, _| key == "refresh_token");
+    }
+
+    pub fn forget(&mut self, scope: &str) {
+        self.tokens.remove(scope);
+    }
 }
 
 // Helper deserializers (ported from Squads)
@@ -149,6 +165,50 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn token(value: &str) -> AccessToken {
+        AccessToken {
+            value: value.to_string(),
+            expires: u64::MAX,
+        }
+    }
+
+    fn store() -> TokenStore {
+        let mut store = TokenStore::default();
+        store.insert("refresh_token".to_string(), token("old refresh"));
+        store.insert(
+            "https://chatsvcagg.teams.microsoft.com/.default".to_string(),
+            token("chat"),
+        );
+        store.insert("skype_token".to_string(), token("skype"));
+        store
+    }
+
+    #[test]
+    fn a_new_sign_in_drops_the_old_sessions_access_tokens() {
+        let mut store = store();
+        store.replace_refresh_token(token("new refresh"));
+        assert_eq!(store.tokens.len(), 1);
+        assert_eq!(store.refresh_token().unwrap().value, "new refresh");
+    }
+
+    #[test]
+    fn forgetting_access_tokens_keeps_the_refresh_token() {
+        let mut store = store();
+        store.forget_access_tokens();
+        assert_eq!(store.tokens.len(), 1);
+        assert_eq!(store.refresh_token().unwrap().value, "old refresh");
+    }
+
+    #[test]
+    fn forgetting_one_scope_leaves_the_others() {
+        let mut store = store();
+        store.forget("https://chatsvcagg.teams.microsoft.com/.default");
+        assert!(store
+            .get("https://chatsvcagg.teams.microsoft.com/.default")
+            .is_none());
+        assert!(store.skype_token().is_some());
+    }
 
     #[derive(Deserialize)]
     struct Holder {

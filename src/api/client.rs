@@ -238,10 +238,20 @@ impl TeamsClient {
 
     /// Store refresh token after authentication
     pub fn store_refresh_token(&self, token: AccessToken) -> Result<()> {
-        {
-            let mut tokens = self.tokens.write().unwrap();
-            tokens.insert("refresh_token".to_string(), token);
-        }
+        self.tokens.write().unwrap().replace_refresh_token(token);
+        self.save_tokens()
+    }
+
+    /// Drops every access token, so the next request mints fresh ones from
+    /// the refresh token. What `auth refresh` means.
+    pub fn forget_access_tokens(&self) -> Result<()> {
+        self.tokens.write().unwrap().forget_access_tokens();
+        self.save_tokens()
+    }
+
+    /// Drops one scope's access token, after the service refused it.
+    fn forget_token(&self, scope: &str) -> Result<()> {
+        self.tokens.write().unwrap().forget(scope);
         self.save_tokens()
     }
 
@@ -438,26 +448,13 @@ impl TeamsClient {
 
     /// Get current user's teams and chats
     pub async fn get_user_details(&self) -> Result<UserDetails> {
-        let token = self.get_token(SCOPE_CHATSVCAGG).await?;
-        let url = format!("{}/users/me", self.regional().await.csa_base());
-
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            HeaderName::from_static("authorization"),
-            HeaderValue::from_str(&format!("Bearer {}", token.value))?,
-        );
-
-        let res = self
-            .http
-            .get(url)
-            .headers(headers)
-            .query(&[
-                ("isPrefetch", "false"),
-                ("enableMembershipSummary", "true"),
-                ("enableRC2Fetch", "false"),
-            ])
-            .send()
-            .await?;
+        let mut res = self.request_user_details().await?;
+        // A token can be revoked long before it expires. Kept, it would fail
+        // every command until then, a new sign-in included.
+        if res.status() == reqwest::StatusCode::UNAUTHORIZED {
+            self.forget_token(SCOPE_CHATSVCAGG)?;
+            res = self.request_user_details().await?;
+        }
 
         if res.status().is_success() {
             let body = res.text().await?;
@@ -469,6 +466,29 @@ impl TeamsClient {
             let body = res.text().await?;
             Err(anyhow!("Failed to get user details: {} - {}", status, body))
         }
+    }
+
+    async fn request_user_details(&self) -> Result<reqwest::Response> {
+        let token = self.get_token(SCOPE_CHATSVCAGG).await?;
+        let url = format!("{}/users/me", self.regional().await.csa_base());
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("authorization"),
+            HeaderValue::from_str(&format!("Bearer {}", token.value))?,
+        );
+
+        Ok(self
+            .http
+            .get(url)
+            .headers(headers)
+            .query(&[
+                ("isPrefetch", "false"),
+                ("enableMembershipSummary", "true"),
+                ("enableRC2Fetch", "false"),
+            ])
+            .send()
+            .await?)
     }
 
     /// Get current user profile, from memory after the first call.
