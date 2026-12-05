@@ -7,6 +7,7 @@ use tabled::Tabled;
 
 use crate::api::TeamsClient;
 use crate::config::Config;
+use crate::types::Team;
 
 use super::output::{print_error, print_output, print_single, print_success};
 use super::utils::{html_escape, markdown_to_html, strip_html, truncate};
@@ -29,10 +30,10 @@ pub enum TeamsSubcommand {
         team_id: String,
     },
 
-    /// List channels in a team
+    /// List channels in a team, or in every team when none is given
     Channels {
         /// Team ID
-        team_id: String,
+        team_id: Option<String>,
     },
 
     /// Get messages from a team channel
@@ -187,6 +188,17 @@ struct ChannelRow {
     id: String,
     #[tabled(rename = "Name")]
     name: String,
+    #[tabled(skip)]
+    team_id: String,
+    #[tabled(rename = "Team")]
+    team: String,
+    #[tabled(rename = "Unread")]
+    unread: String,
+    #[tabled(rename = "Favourite")]
+    favorite: bool,
+    /// When its last message was written, empty for a channel nobody wrote in.
+    #[tabled(skip)]
+    last_activity: String,
 }
 
 #[derive(Debug, Serialize, Tabled)]
@@ -233,7 +245,7 @@ pub async fn execute(cmd: TeamsCommand, config: &Config, format: OutputFormat) -
     match cmd.command {
         TeamsSubcommand::List => list(config, format).await,
         TeamsSubcommand::Show { team_id } => show(config, &team_id, format).await,
-        TeamsSubcommand::Channels { team_id } => channels(config, &team_id, format).await,
+        TeamsSubcommand::Channels { team_id } => channels(config, team_id.as_deref(), format).await,
         TeamsSubcommand::Messages {
             team_id,
             channel_id,
@@ -349,26 +361,50 @@ async fn show(config: &Config, team_id: &str, format: OutputFormat) -> Result<()
     Ok(())
 }
 
-async fn channels(config: &Config, team_id: &str, format: OutputFormat) -> Result<()> {
+async fn channels(config: &Config, team_id: Option<&str>, format: OutputFormat) -> Result<()> {
     let client = TeamsClient::new(config)?;
     let details = client.get_user_details().await?;
 
-    if let Some(team) = details.teams.into_iter().find(|t| t.id == team_id) {
-        let rows: Vec<ChannelRow> = team
-            .channels
-            .into_iter()
-            .map(|channel| ChannelRow {
-                id: channel.id,
-                name: channel.display_name,
-            })
-            .collect();
-
-        print_output(&rows, format);
-    } else {
-        print_error(&format!("Team not found: {}", team_id));
+    let teams: Vec<Team> = match team_id {
+        Some(id) => details.teams.into_iter().filter(|t| t.id == id).collect(),
+        None => details.teams,
+    };
+    if let (Some(id), true) = (team_id, teams.is_empty()) {
+        print_error(&format!("Team not found: {}", id));
+        return Ok(());
     }
 
+    let rows: Vec<ChannelRow> = teams.into_iter().flat_map(channel_rows).collect();
+    print_output(&rows, format);
     Ok(())
+}
+
+fn channel_rows(team: Team) -> Vec<ChannelRow> {
+    let Team {
+        id: team_id,
+        display_name: team_name,
+        channels,
+        ..
+    } = team;
+    channels
+        .into_iter()
+        .map(|channel| ChannelRow {
+            id: channel.id,
+            name: channel.display_name,
+            team_id: team_id.clone(),
+            team: team_name.clone(),
+            unread: if channel.is_message_read == Some(false) {
+                "Yes".to_string()
+            } else {
+                "No".to_string()
+            },
+            favorite: channel.is_favorite.unwrap_or(false),
+            last_activity: channel
+                .last_message
+                .and_then(|m| m.compose_time)
+                .unwrap_or_default(),
+        })
+        .collect()
 }
 
 async fn messages(
@@ -759,4 +795,41 @@ async fn debug_threads(config: &Config, team_id: &str, channel_id: &str) -> Resu
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod channel_tests {
+    use super::*;
+
+    #[test]
+    fn channel_rows_carry_team_unread_and_activity() {
+        let team: Team = serde_json::from_value(serde_json::json!({
+            "id": "19:team@thread.tacv2",
+            "displayName": "Example Team",
+            "teamSiteInformation": { "groupId": "00000000-0000-0000-0000-000000000000" },
+            "channels": [
+                {
+                    "id": "19:general@thread.tacv2",
+                    "displayName": "General",
+                    "isFavorite": true,
+                    "isMessageRead": false,
+                    "lastMessage": { "composeTime": "2026-12-04T13:43:37.6080000Z" }
+                },
+                { "id": "19:quiet@thread.tacv2", "displayName": "Quiet" }
+            ]
+        }))
+        .unwrap();
+
+        let rows = channel_rows(team);
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].team, "Example Team");
+        assert_eq!(rows[0].team_id, "19:team@thread.tacv2");
+        assert_eq!(rows[0].unread, "Yes");
+        assert!(rows[0].favorite);
+        assert_eq!(rows[0].last_activity, "2026-12-04T13:43:37.6080000Z");
+        assert_eq!(rows[1].unread, "No");
+        assert!(!rows[1].favorite);
+        assert_eq!(rows[1].last_activity, "");
+    }
 }

@@ -13,6 +13,17 @@ pub struct TeamSiteInformation {
 pub struct Channel {
     pub id: String,
     pub display_name: String,
+    /// Shown in the Teams sidebar rather than hidden.
+    pub is_favorite: Option<bool>,
+    pub is_message_read: Option<bool>,
+    pub last_message: Option<ChannelLastMessage>,
+}
+
+/// The little of a channel's last message that says when it was active.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelLastMessage {
+    pub compose_time: Option<String>,
 }
 
 /// Team information
