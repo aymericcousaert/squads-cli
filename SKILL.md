@@ -32,6 +32,9 @@ Search across both Mail and Calendar simultaneously.
   - Automatically finds existing 1:1 chat or creates a new one
   - If multiple users match, shows them and asks for more specific name/email
   - Support for `--markdown` and `--stdin`.
+  - **Image in the message**: `--image <path>` (png, jpg, gif; can be repeated). It shows in the message, the way a pasted screenshot does: `squads-cli chats send <chat-id> --image ./screen.png "Here it is"`
+  - **File card**: `--attachment <path>` (can be repeated) uploads to your OneDrive and posts a link. Use it for documents; an image sent this way arrives as a file to open, not as a picture.
+  - Neither works in the Notes chat (`48:notes`): Graph cannot reach it.
 - **Reply**: `squads-cli chats reply <chat-id> --message-id <msg-id> "<content>"`
   - Support for `--markdown`.
 - **React**: `squads-cli chats react <chat-id> --message-id <msg-id> <reaction>` (Supports all Teams emojis by name like `unicornhead`, `meltingface`, or characters like `🦄`, and your tenant's own emotes by their key). Use `--remove` to take one back.
