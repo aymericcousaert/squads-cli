@@ -56,6 +56,21 @@ const REGISTER_REFRESH: Duration = Duration::from_secs(REGISTRATION_TTL / 2);
 /// Path the presence service pushes to, under the session `surl`.
 const PRESENCE_PATH: &str = "unifiedPresenceService";
 
+/// How often we send a heartbeat. A live session also gets a frame from the
+/// service this often: measured at 15.0 seconds apart.
+const HEARTBEAT: Duration = Duration::from_secs(15);
+
+/// Three missed answers. A socket that died while the machine slept or changed
+/// network otherwise waits for the kernel to give up, which takes many minutes.
+const SILENCE_LIMIT: Duration = Duration::from_secs(45);
+
+/// Whether the session should be dropped and dialled again. `since_tick` is
+/// wall-clock time since the last heartbeat: the monotonic clock stops while
+/// the machine sleeps, so only the wall clock sees a night go by.
+fn socket_is_stale(since_frame: Duration, since_tick: Duration) -> bool {
+    since_frame >= SILENCE_LIMIT || since_tick >= SILENCE_LIMIT
+}
+
 /// A chat message delivered over Trouter.
 #[derive(Debug, Clone)]
 pub struct TrouterMessage {
@@ -175,12 +190,14 @@ impl TeamsClient {
         };
         let (mut write, mut read) = ws.split();
 
-        let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
+        let mut heartbeat = tokio::time::interval(HEARTBEAT);
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         heartbeat.tick().await; // consume the immediate first tick
         let mut connected = false;
         let mut clean = false;
         let mut activity_seq: u32 = 0;
+        let mut last_frame = tokio::time::Instant::now();
+        let mut last_tick = std::time::SystemTime::now();
 
         let mut refresh = tokio::time::interval(REGISTER_REFRESH);
         refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -211,8 +228,17 @@ impl TeamsClient {
                     }
                 }
                 _ = heartbeat.tick() => {
+                    let now = std::time::SystemTime::now();
+                    let since_tick = now.duration_since(last_tick).unwrap_or_default();
+                    last_tick = now;
                     // Nothing to keep alive until the service says the session is up.
                     if !connected { continue; }
+                    if socket_is_stale(last_frame.elapsed(), since_tick) {
+                        if debug {
+                            eprintln!("[trouter] socket went quiet, reconnecting");
+                        }
+                        break;
+                    }
                     if write.send(WsMessage::Text("2::".into())).await.is_err() { break; }
                 }
                 frame = read.next() => {
@@ -220,6 +246,7 @@ impl TeamsClient {
                         Some(Ok(f)) => f,
                         _ => break,
                     };
+                    last_frame = tokio::time::Instant::now();
                     let txt = match frame {
                         WsMessage::Text(t) => t.as_str().to_string(),
                         WsMessage::Ping(p) => { let _ = write.send(WsMessage::Pong(p)).await; continue; }
@@ -744,6 +771,30 @@ fn extract_chat_id(link: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_talking_socket_is_kept() {
+        let s = |n| Duration::from_secs(n);
+        assert!(!socket_is_stale(s(15), s(15)));
+        assert!(!socket_is_stale(s(44), s(15)));
+    }
+
+    #[test]
+    fn three_missed_frames_drop_the_socket() {
+        assert!(socket_is_stale(
+            Duration::from_secs(45),
+            Duration::from_secs(15)
+        ));
+    }
+
+    #[test]
+    fn a_night_asleep_drops_the_socket_at_the_first_heartbeat() {
+        // The monotonic clock saw a few seconds; the wall clock saw the night.
+        assert!(socket_is_stale(
+            Duration::from_secs(3),
+            Duration::from_secs(9 * 3600)
+        ));
+    }
+
     use super::*;
     use std::io::Write as _;
 
