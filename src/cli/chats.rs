@@ -7,7 +7,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
 use tabled::Tabled;
 
-use crate::api::{read_upto, TeamsClient, BOT_MRI_PREFIX, DEFAULT_PAGE_SIZE};
+use crate::api::{read_upto, InlineImage, TeamsClient, BOT_MRI_PREFIX, DEFAULT_PAGE_SIZE};
 use crate::config::Config;
 use crate::names::{chat_title, resolve_member_names};
 use crate::types::Chat;
@@ -109,6 +109,11 @@ pub enum ChatsSubcommand {
         /// Attach file(s) (can be specified multiple times)
         #[arg(short, long = "attachment")]
         attachments: Vec<String>,
+
+        /// Show image(s) in the message itself, the way a pasted screenshot
+        /// shows, instead of as a file card (png, jpg, gif; can be repeated)
+        #[arg(short, long = "image")]
+        images: Vec<String>,
     },
 
     /// Create a new chat
@@ -396,6 +401,7 @@ pub async fn execute(cmd: ChatsCommand, config: &Config, format: OutputFormat) -
             markdown,
             html,
             attachments,
+            images,
         } => {
             send(
                 config,
@@ -408,6 +414,7 @@ pub async fn execute(cmd: ChatsCommand, config: &Config, format: OutputFormat) -
                     markdown,
                     html,
                     attachments,
+                    images,
                 },
             )
             .await
@@ -834,6 +841,7 @@ struct Body {
     markdown: bool,
     html: bool,
     attachments: Vec<String>,
+    images: Vec<String>,
 }
 
 async fn send(
@@ -849,6 +857,7 @@ async fn send(
         markdown,
         html,
         attachments,
+        images,
     } = body;
     // When --to is used, the first positional arg is the message, not chat_id
     let (chat_id, actual_message) = if to.is_some() {
@@ -865,15 +874,15 @@ async fn send(
         buffer.trim().to_string()
     } else if let Some(path) = file {
         std::fs::read_to_string(&path)?
-    } else if !attachments.is_empty() {
-        // A file on its own is a message.
+    } else if !attachments.is_empty() || !images.is_empty() {
+        // A file or an image on its own is a message.
         String::new()
     } else {
         print_error("No message provided. Use --stdin or --file, or provide message as argument.");
         return Ok(());
     };
 
-    if content.is_empty() && attachments.is_empty() {
+    if content.is_empty() && attachments.is_empty() && images.is_empty() {
         print_error("Message cannot be empty");
         return Ok(());
     }
@@ -904,7 +913,7 @@ async fn send(
         format!("<p>{}</p>", html_escape(&content))
     };
 
-    if attachments.is_empty() {
+    if attachments.is_empty() && images.is_empty() {
         client
             .send_message(&destination.chat_id, &html_body, None)
             .await?;
@@ -915,7 +924,7 @@ async fn send(
     // The Notes chat only exists on the internal chat service, so Graph cannot
     // post to it. Stop before uploading anything.
     if destination.chat_id == NOTES_CHAT_ID {
-        print_error("Attachments are not supported in your Notes chat");
+        print_error("Attachments and images are not supported in your Notes chat");
         return Ok(());
     }
 
@@ -926,6 +935,28 @@ async fn send(
         print_error(&format!("Attachment not found: {}", missing.display()));
         return Ok(());
     }
+    let mut inline = Vec::with_capacity(images.len());
+    for image in &images {
+        let path = Path::new(image);
+        let Some(content_type) = InlineImage::content_type_of(path) else {
+            print_error(&format!(
+                "Not a png, jpg or gif image: {}. Send it with --attachment instead",
+                path.display()
+            ));
+            return Ok(());
+        };
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                print_error(&format!("Cannot read image {}: {}", path.display(), e));
+                return Ok(());
+            }
+        };
+        inline.push(InlineImage {
+            content_type,
+            bytes,
+        });
+    }
 
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
@@ -933,9 +964,13 @@ async fn send(
     }
 
     client
-        .send_message_with_files(&destination.chat_id, &html_body, &files)
+        .send_message_with_files(&destination.chat_id, &html_body, &files, &inline)
         .await?;
-    let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
+    let names: Vec<&str> = files
+        .iter()
+        .map(|f| f.name.as_str())
+        .chain(images.iter().map(String::as_str))
+        .collect();
     print_success(&format!(
         "Message sent to {} with {}",
         destination.label,

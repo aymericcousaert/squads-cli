@@ -96,6 +96,12 @@ echo "Hello" | squads-cli chats send <chat-id> --stdin
 # Send a message with Markdown support
 squads-cli chats send <chat-id> "**Bold** and _italic_" --markdown
 
+# Show a screenshot in the message, the way a pasted one shows
+squads-cli chats send <chat-id> --image ./screen.png "Here it is"
+
+# Share a file instead (a file card that opens the document)
+squads-cli chats send <chat-id> --attachment ./report.pdf "The report"
+
 # Reply to a message (with citation fallback for 1:1 chats)
 squads-cli chats reply <chat-id> --message-id <msg-id> "My reply"
 

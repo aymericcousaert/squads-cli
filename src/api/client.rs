@@ -133,6 +133,26 @@ pub struct SharedFile {
     pub url: String,
 }
 
+/// An image carried inside a message rather than shared as a file.
+pub struct InlineImage {
+    /// `image/png`, `image/jpeg` or `image/gif`.
+    pub content_type: &'static str,
+    pub bytes: Vec<u8>,
+}
+
+impl InlineImage {
+    /// Nil for a file Teams would not draw inline.
+    pub fn content_type_of(path: &std::path::Path) -> Option<&'static str> {
+        let ext = path.extension()?.to_str()?.to_lowercase();
+        match ext.as_str() {
+            "png" => Some("image/png"),
+            "jpg" | "jpeg" => Some("image/jpeg"),
+            "gif" => Some("image/gif"),
+            _ => None,
+        }
+    }
+}
+
 /// Above this size a single PUT is refused and Graph wants an upload session.
 const MAX_SIMPLE_UPLOAD: u64 = 4 * 1024 * 1024;
 
@@ -1446,22 +1466,38 @@ impl TeamsClient {
             .ok_or_else(|| anyhow!("Sharing link came back without a URL"))
     }
 
-    /// Send a message carrying file attachments.
+    /// Send a message carrying file attachments, inline images, or both.
     ///
     /// Goes through Graph rather than the internal chat service used by
-    /// `send_message`: the reference-attachment shape is documented there, while
-    /// the internal `properties.files` payload is not.
+    /// `send_message`: the reference-attachment and hosted-content shapes are
+    /// documented there, while the internal payloads are not.
     pub async fn send_message_with_files(
         &self,
         chat_id: &str,
         content: &str,
         files: &[SharedFile],
+        images: &[InlineImage],
     ) -> Result<String> {
+        use base64::Engine;
         let token = self.get_token(SCOPE_GRAPH).await?;
 
         // Each attachment needs its own placeholder in the body, or Teams shows
         // the message without the file.
         let mut body = content.to_string();
+        // Teams stores each hosted content as its own image, the way it stores
+        // a pasted screenshot, and rewrites the `src` to point at it.
+        let mut hosted = Vec::with_capacity(images.len());
+        for (index, image) in images.iter().enumerate() {
+            let id = index + 1;
+            body.push_str(&format!(
+                "<p><img src=\"../hostedContents/{id}/$value\"></p>"
+            ));
+            hosted.push(serde_json::json!({
+                "@microsoft.graph.temporaryId": id.to_string(),
+                "contentBytes": base64::engine::general_purpose::STANDARD.encode(&image.bytes),
+                "contentType": image.content_type,
+            }));
+        }
         for file in files {
             body.push_str(&format!("<attachment id=\"{}\"></attachment>", file.id));
         }
@@ -1489,6 +1525,7 @@ impl TeamsClient {
             .json(&serde_json::json!({
                 "body": { "contentType": "html", "content": body },
                 "attachments": attachments,
+                "hostedContents": hosted,
             }))
             .send()
             .await?;
@@ -3554,6 +3591,26 @@ fn is_microsoft_host(url: &str) -> bool {
 #[cfg(test)]
 mod picture_host_tests {
     use super::{is_microsoft_host, photo_object_id, tenant_from_token, PhotoSubject};
+
+    #[test]
+    fn only_images_teams_draws_go_inline() {
+        use super::InlineImage;
+        use std::path::Path;
+        assert_eq!(
+            InlineImage::content_type_of(Path::new("a.PNG")),
+            Some("image/png")
+        );
+        assert_eq!(
+            InlineImage::content_type_of(Path::new("a.jpeg")),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            InlineImage::content_type_of(Path::new("a.gif")),
+            Some("image/gif")
+        );
+        assert_eq!(InlineImage::content_type_of(Path::new("a.pdf")), None);
+        assert_eq!(InlineImage::content_type_of(Path::new("png")), None);
+    }
 
     #[test]
     fn teams_attachments_are_ours() {
