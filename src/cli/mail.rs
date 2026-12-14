@@ -3,7 +3,7 @@ use std::path::Path;
 
 use anyhow::Result;
 use base64::Engine;
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
 use tabled::Tabled;
 
@@ -60,6 +60,10 @@ pub enum MailSubcommand {
         /// Maximum number of messages
         #[arg(short, long, default_value = "20")]
         limit: usize,
+
+        /// Only one side of the Focused Inbox
+        #[arg(long, value_enum)]
+        focus: Option<Focus>,
     },
 
     /// Read a specific email
@@ -280,7 +284,11 @@ struct MailRow {
 pub async fn execute(cmd: MailCommand, config: &Config, format: OutputFormat) -> Result<()> {
     match cmd.command {
         MailSubcommand::Folders => folders(config, format).await,
-        MailSubcommand::List { folder, limit } => list(config, folder, limit, format).await,
+        MailSubcommand::List {
+            folder,
+            limit,
+            focus,
+        } => list(config, folder, limit, focus, format).await,
         MailSubcommand::Read { message_id } => read(config, &message_id, format).await,
         MailSubcommand::Send {
             to,
@@ -400,14 +408,37 @@ async fn folders(config: &Config, format: OutputFormat) -> Result<()> {
     Ok(())
 }
 
+/// The two sides of the Focused Inbox, as Outlook splits it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Focus {
+    /// What Outlook shows under "Focused"
+    #[value(name = "focused")]
+    Focused,
+    /// Everything else: newsletters, notifications, bulk mail
+    #[value(name = "other")]
+    Other,
+}
+
+impl Focus {
+    fn as_graph(self) -> &'static str {
+        match self {
+            Focus::Focused => "focused",
+            Focus::Other => "other",
+        }
+    }
+}
+
 async fn list(
     config: &Config,
     folder: Option<String>,
     limit: usize,
+    focus: Option<Focus>,
     format: OutputFormat,
 ) -> Result<()> {
     let client = TeamsClient::new(config)?;
-    let messages = client.get_mail_messages(folder.as_deref(), limit).await?;
+    let messages = client
+        .get_mail_messages(folder.as_deref(), limit, focus.map(Focus::as_graph))
+        .await?;
 
     match format {
         OutputFormat::Json => {

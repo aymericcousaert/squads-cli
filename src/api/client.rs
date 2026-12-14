@@ -2013,24 +2013,16 @@ impl TeamsClient {
         }
     }
 
-    /// Get mail messages from inbox or a specific folder
+    /// Get mail messages from inbox or a specific folder, optionally only
+    /// one side of the Focused Inbox (`focused` or `other`)
     pub async fn get_mail_messages(
         &self,
         folder: Option<&str>,
         limit: usize,
+        focus: Option<&str>,
     ) -> Result<MailMessages> {
         let token = self.get_token(SCOPE_GRAPH).await?;
-
-        let url = match folder {
-            Some(f) => format!(
-                "https://graph.microsoft.com/v1.0/me/mailFolders/{}/messages?$top={}&$orderby=receivedDateTime desc",
-                f, limit
-            ),
-            None => format!(
-                "https://graph.microsoft.com/v1.0/me/messages?$top={}&$orderby=receivedDateTime desc",
-                limit
-            ),
-        };
+        let url = mail_messages_url(folder, limit, focus);
 
         let mut headers = HeaderMap::new();
         headers.insert(
@@ -3586,6 +3578,59 @@ fn is_microsoft_host(url: &str) -> bool {
     DOMAINS
         .iter()
         .any(|domain| host == *domain || host.ends_with(&format!(".{}", domain)))
+}
+
+/// The Graph URL listing a folder's newest messages.
+///
+/// Graph refuses to sort on a property the filter does not name first
+/// ("InefficientFilter"), so a focus filter opens with an always-true
+/// clause on the sort key.
+fn mail_messages_url(folder: Option<&str>, limit: usize, focus: Option<&str>) -> String {
+    let base = match folder {
+        Some(f) => format!(
+            "https://graph.microsoft.com/v1.0/me/mailFolders/{}/messages",
+            f
+        ),
+        None => "https://graph.microsoft.com/v1.0/me/messages".to_string(),
+    };
+    let filter = focus
+        .map(|f| {
+            format!(
+                "&$filter=receivedDateTime ge 1900-01-01T00:00:00Z and inferenceClassification eq '{}'",
+                f
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "{}?$top={}{}&$orderby=receivedDateTime desc",
+        base, limit, filter
+    )
+}
+
+#[cfg(test)]
+mod mail_url_tests {
+    use super::mail_messages_url;
+
+    #[test]
+    fn lists_a_folder_newest_first() {
+        assert_eq!(
+            mail_messages_url(Some("inbox"), 20, None),
+            "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?$top=20&$orderby=receivedDateTime desc"
+        );
+        assert_eq!(
+            mail_messages_url(None, 5, None),
+            "https://graph.microsoft.com/v1.0/me/messages?$top=5&$orderby=receivedDateTime desc"
+        );
+    }
+
+    #[test]
+    fn a_focus_filter_names_the_sort_key_first() {
+        let url = mail_messages_url(Some("inbox"), 30, Some("other"));
+        assert!(url.contains(
+            "$filter=receivedDateTime ge 1900-01-01T00:00:00Z and inferenceClassification eq 'other'"
+        ));
+        assert!(url.ends_with("&$orderby=receivedDateTime desc"));
+    }
 }
 
 #[cfg(test)]

@@ -41,6 +41,8 @@ pub struct MailMessage {
     pub has_attachments: Option<bool>,
     pub importance: Option<String>,
     pub web_link: Option<String>,
+    /// `focused` or `other`: where the Focused Inbox puts the message.
+    pub inference_classification: Option<String>,
 }
 
 /// Mail messages list response

@@ -152,7 +152,7 @@ pub async fn execute(cmd: FeedCommand, config: &Config, format: OutputFormat) ->
 
     // Collect emails
     if matches!(cmd.source, FeedSource::All | FeedSource::Mail) {
-        if let Ok(emails) = client.get_mail_messages(Some("inbox"), 50).await {
+        if let Ok(emails) = client.get_mail_messages(Some("inbox"), 50, None).await {
             for email in emails.value {
                 let is_unread = email.is_read != Some(true);
 

@@ -142,7 +142,7 @@ pub async fn execute(cmd: WatchCommand, config: &Config) -> Result<()> {
     }
 
     if matches!(cmd.source, WatchSource::All | WatchSource::Mail) {
-        if let Ok(emails) = client.get_mail_messages(Some("inbox"), 50).await {
+        if let Ok(emails) = client.get_mail_messages(Some("inbox"), 50, None).await {
             for email in emails.value {
                 if let Some(id) = &email.id {
                     seen_emails.insert(id.clone());
@@ -260,7 +260,7 @@ async fn check_new_messages(
 }
 
 async fn check_new_emails(client: &TeamsClient, seen: &mut HashSet<String>, cmd: &WatchCommand) {
-    let emails = match client.get_mail_messages(Some("inbox"), 20).await {
+    let emails = match client.get_mail_messages(Some("inbox"), 20, None).await {
         Ok(e) => e,
         Err(_) => return,
     };

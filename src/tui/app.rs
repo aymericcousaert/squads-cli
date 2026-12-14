@@ -1049,7 +1049,7 @@ fn spawn_load(app: Arc<Mutex<App>>) {
         let chat_refs: Vec<&Chat> = chats.iter().collect();
         let (names, mail) = tokio::join!(
             resolve_member_names(&client, &chat_refs, my_user_id.as_deref()),
-            client.get_mail_messages(Some("inbox"), 50),
+            client.get_mail_messages(Some("inbox"), 50, None),
         );
 
         let emails = mail.map(|msgs| msgs.value).unwrap_or_default();
