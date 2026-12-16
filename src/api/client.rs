@@ -3244,6 +3244,11 @@ impl TeamsClient {
                 HeaderName::from_static("authorization"),
                 HeaderValue::from_str(&format!("Bearer {}", token.value))?,
             );
+            // Without it Graph answers 403 for a link you have never opened.
+            headers.insert(
+                HeaderName::from_static("prefer"),
+                HeaderValue::from_static("redeemSharingLinkIfNecessary"),
+            );
 
             let res = self.http.get(&graph_url).headers(headers).send().await?;
 
@@ -3270,7 +3275,15 @@ impl TeamsClient {
                     let bytes = final_res.bytes().await?.to_vec();
                     return Ok((content_type, bytes));
                 }
+
+                let status = final_res.status();
+                let body = final_res.text().await?;
+                return Err(anyhow!("Failed to download file: {} - {}", status, body));
             }
+
+            let status = res.status();
+            let body = res.text().await?;
+            return Err(anyhow!("Failed to download file: {} - {}", status, body));
         }
 
         Err(anyhow!(

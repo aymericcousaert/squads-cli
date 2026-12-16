@@ -1320,40 +1320,21 @@ async fn download_file(
     let client = TeamsClient::new(config)?;
 
     // If file_id looks like a URL, download directly
-    let file_url = if file_id.starts_with("http") {
-        file_id.to_string()
+    let (file_url, name) = if file_id.starts_with("http") {
+        (file_id.to_string(), None)
     } else {
         // Search for the file in messages
         let convs = client.get_conversations(chat_id, None).await?;
-        let mut found_url = None;
-
-        for msg in &convs.messages {
-            if let Some(props) = &msg.properties {
-                if let Some(files) = &props.files {
-                    for file in files {
-                        if file.id.as_deref() == Some(file_id)
-                            || file.item_id.as_deref() == Some(file_id)
-                        {
-                            if let Some(url) =
-                                file.file_info.as_ref().and_then(|i| i.file_url.as_ref())
-                            {
-                                found_url = Some(url.clone());
-                                break;
-                            }
-                            if let Some(url) = &file.object_url {
-                                found_url = Some(url.clone());
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            if found_url.is_some() {
-                break;
-            }
-        }
-
-        found_url.ok_or_else(|| anyhow::anyhow!("File not found: {}", file_id))?
+        convs
+            .messages
+            .iter()
+            .filter_map(|msg| msg.properties.as_ref()?.files.as_ref())
+            .flatten()
+            .filter(|file| {
+                file.id.as_deref() == Some(file_id) || file.item_id.as_deref() == Some(file_id)
+            })
+            .find_map(|file| Some((file.download_url()?.to_string(), file.file_name.clone())))
+            .ok_or_else(|| anyhow::anyhow!("File not found: {}", file_id))?
     };
 
     let (content_type, bytes) = client.download_sharepoint_file(&file_url).await?;
@@ -1364,9 +1345,10 @@ async fn download_file(
         io::stdout().flush()?;
     } else {
         let output_path = output.unwrap_or_else(|| {
-            // Try to extract filename from URL or use default
-            file_url
-                .split('/')
+            // A share link ends in an opaque ID, so the message's name wins.
+            // It is chosen by the sender, so only its last component is kept.
+            let name = name.as_deref().unwrap_or(&file_url);
+            name.split(['/', '\\'])
                 .next_back()
                 .unwrap_or("downloaded_file")
                 .split('?')

@@ -24,6 +24,22 @@ pub struct File {
     pub file_info: Option<FileInfo>,
 }
 
+impl File {
+    /// The share link first: the plain path answers 403 until you have opened
+    /// the link once.
+    pub fn download_url(&self) -> Option<&str> {
+        let info = self.file_info.as_ref();
+        [
+            info.and_then(|i| i.share_url.as_deref()),
+            info.and_then(|i| i.file_url.as_deref()),
+            self.object_url.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|url| !url.is_empty())
+    }
+}
+
 /// File info details
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -435,6 +451,21 @@ mod tests {
         assert_eq!(props["systemdelete"], false);
         // Reply and inline images live in the html, so it must stay unstripped.
         assert!(out["content"].as_str().unwrap().contains("itemid="));
+    }
+
+    #[test]
+    fn a_file_is_downloaded_through_its_share_link() {
+        let file = |info: &str| -> File {
+            serde_json::from_str(&format!(
+                r#"{{"objectUrl":"https://x/object","fileInfo":{info}}}"#
+            ))
+            .expect("file should parse")
+        };
+        let both = file(r#"{"fileUrl":"https://x/path","shareUrl":"https://x/share"}"#);
+        assert_eq!(both.download_url(), Some("https://x/share"));
+        let empty = file(r#"{"fileUrl":"https://x/path","shareUrl":""}"#);
+        assert_eq!(empty.download_url(), Some("https://x/path"));
+        assert_eq!(file("null").download_url(), Some("https://x/object"));
     }
 
     /// A conversation is worth more than its worst message: the client shows
