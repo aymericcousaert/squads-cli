@@ -412,7 +412,10 @@ async fn watch_push(client: &TeamsClient, cmd: &WatchCommand) -> Result<()> {
                         if seen.len() > 10_000 {
                             seen.clear();
                         }
-                        if strip_html(&m.content).trim().is_empty() {
+                        // A picture or a file on its own has no text, and is still news to
+                        // a window. The terminal has nothing to print for it.
+                        let shows = cmd.json && m.has_media();
+                        if !shows && strip_html(&m.content).trim().is_empty() {
                             skip("empty after html strip");
                             return;
                         }
@@ -714,7 +717,7 @@ fn composed_at(message_id: &str) -> Option<String> {
 }
 
 fn message_line(event: &str, m: &TrouterMessage, time: &str) -> serde_json::Value {
-    serde_json::json!({
+    let mut line = serde_json::json!({
         "chat_id": m.chat_id,
         "message_id": m.message_id,
         "from": m.from,
@@ -727,7 +730,15 @@ fn message_line(event: &str, m: &TrouterMessage, time: &str) -> serde_json::Valu
         "content_html": m.content,
         "source": "push",
         "event": event,
-    })
+    });
+    // Only when there is something to say, so every other line keeps its shape.
+    if !m.files.is_empty() {
+        line["files"] = m.files.clone().into();
+    }
+    if m.deleted {
+        line["deleted"] = true.into();
+    }
+    line
 }
 
 /// First pause between push reconnects, in seconds.
@@ -816,6 +827,8 @@ mod tests {
             message_id: "1700000000000".to_string(),
             client_message_id: String::new(),
             message_type: "RichText/Html".to_string(),
+            files: Vec::new(),
+            deleted: false,
         }
     }
 
@@ -833,9 +846,21 @@ mod tests {
             message_id: "1893537901424".into(),
             client_message_id: String::new(),
             message_type: "RichText/Html".into(),
+            files: Vec::new(),
+            deleted: false,
         };
         let line = message_line("message", &m, "2030-01-02T11:40:43+00:00");
         assert_eq!(line["time"], "2030-01-01T22:45:01.424+00:00");
+    }
+
+    #[test]
+    fn a_line_names_the_files_and_the_deletion() {
+        let mut m = message();
+        m.files = vec![serde_json::json!({"fileName": "plan.pdf"})];
+        m.deleted = true;
+        let line = message_line("message", &m, "2030-01-02T11:40:43+00:00");
+        assert_eq!(line["files"][0]["fileName"], "plan.pdf");
+        assert_eq!(line["deleted"], true);
     }
 
     #[test]
@@ -848,6 +873,8 @@ mod tests {
             message_id: "not-a-number".into(),
             client_message_id: String::new(),
             message_type: "Text".into(),
+            files: Vec::new(),
+            deleted: false,
         };
         let line = message_line("message", &m, "2030-01-02T11:40:43+00:00");
         assert_eq!(line["time"], "2030-01-02T11:40:43+00:00");

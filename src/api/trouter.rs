@@ -83,6 +83,18 @@ pub struct TrouterMessage {
     /// leave two copies on the server under this one id, and Teams shows one.
     pub client_message_id: String,
     pub message_type: String,
+    /// The shared files, each the object Teams sent. Their names are nowhere
+    /// in `content`, which is empty when a file was sent on its own.
+    pub files: Vec<Value>,
+    pub deleted: bool,
+}
+
+impl TrouterMessage {
+    /// Whether there is something to show even with no text: a file, or an
+    /// `<img>`, which is how Teams sends pictures, GIFs and emoji.
+    pub fn has_media(&self) -> bool {
+        !self.files.is_empty() || self.content.contains("<img")
+    }
 }
 
 /// A real-time event delivered over Trouter.
@@ -665,6 +677,11 @@ fn parse_message(resource: &Value, chat_id: String) -> TrouterMessage {
     // `from` is a contacts URL on most events and a bare MRI on some, and an update
     // may omit it entirely, so take the last path segment of whatever is there.
     let from_mri = sender_mri(resource);
+    let properties = unescaped(&resource["properties"]);
+    let files = match unescaped(&properties["files"]) {
+        Value::Array(files) => files,
+        _ => Vec::new(),
+    };
     TrouterMessage {
         chat_id,
         from_mri,
@@ -673,6 +690,16 @@ fn parse_message(resource: &Value, chat_id: String) -> TrouterMessage {
         message_id: field("id"),
         client_message_id: field("clientmessageid"),
         message_type: field("messagetype"),
+        files,
+        deleted: message_id(&properties["deletetime"]).is_some_and(|at| at > 0),
+    }
+}
+
+/// Teams sends some objects as JSON inside a string, and not on every frame.
+fn unescaped(value: &Value) -> Value {
+    match value.as_str() {
+        Some(text) => serde_json::from_str(text).unwrap_or(Value::Null),
+        None => value.clone(),
     }
 }
 
@@ -1273,5 +1300,41 @@ mod tests {
             extract_chat_id(LINK).unwrap(),
             "19:abc123@thread.v2".to_string()
         );
+    }
+
+    #[test]
+    fn a_file_sent_alone_is_kept_with_its_name() {
+        let escaped = serde_json::json!({
+            "id": "1893537901424",
+            "content": "",
+            "properties": { "files": r#"[{"id":"f1","fileName":"plan.pdf"}]"# },
+        });
+        let plain = serde_json::json!({
+            "properties": { "files": [{"id": "f1", "fileName": "plan.pdf"}] },
+        });
+        for resource in [escaped, plain] {
+            let m = parse_message(&resource, "19:abc@thread.v2".into());
+            assert_eq!(m.files[0]["fileName"], "plan.pdf");
+            assert!(m.has_media());
+            assert!(!m.deleted);
+        }
+    }
+
+    #[test]
+    fn a_picture_is_media_and_a_deleted_message_is_not() {
+        let picture = serde_json::json!({ "content": "<p><img src=\"x\"></p>" });
+        assert!(parse_message(&picture, String::new()).has_media());
+
+        for stamp in [
+            serde_json::json!(1893537901424i64),
+            serde_json::json!("1893537901424"),
+        ] {
+            let gone = serde_json::json!({
+                "content": "", "properties": { "files": null, "deletetime": stamp },
+            });
+            let m = parse_message(&gone, String::new());
+            assert!(m.deleted);
+            assert!(!m.has_media());
+        }
     }
 }
