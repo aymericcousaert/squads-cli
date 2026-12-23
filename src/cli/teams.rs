@@ -9,8 +9,9 @@ use crate::api::TeamsClient;
 use crate::config::Config;
 use crate::types::Team;
 
+use super::chats::edit;
 use super::output::{print_error, print_output, print_single, print_success};
-use super::utils::{html_escape, markdown_to_html, strip_html, truncate};
+use super::utils::{edited_html, html_escape, markdown_to_html, strip_html, truncate};
 use super::OutputFormat;
 
 #[derive(Args, Debug)]
@@ -106,6 +107,43 @@ pub enum TeamsSubcommand {
         #[arg(long)]
         html: bool,
     },
+
+    /// Edit a message you sent
+    Edit {
+        /// Team ID
+        team_id: String,
+
+        /// Channel ID
+        channel_id: String,
+
+        /// Message ID to edit
+        #[arg(long)]
+        message_id: String,
+
+        /// New message content
+        #[arg(
+            required_unless_present_any = ["stdin", "file"],
+            conflicts_with_all = ["stdin", "file"]
+        )]
+        content: Option<String>,
+
+        /// Read message from stdin
+        #[arg(long, conflicts_with = "file")]
+        stdin: bool,
+
+        /// Read message from file
+        #[arg(long)]
+        file: Option<String>,
+
+        /// Treat message as Markdown and convert to HTML
+        #[arg(short, long, conflicts_with = "html")]
+        markdown: bool,
+
+        /// Send raw HTML without escaping
+        #[arg(long)]
+        html: bool,
+    },
+
     /// Delete a message from a team channel
     Delete {
         /// Team ID
@@ -292,6 +330,19 @@ pub async fn execute(cmd: TeamsCommand, config: &Config, format: OutputFormat) -
                 html,
             )
             .await
+        }
+        TeamsSubcommand::Edit {
+            team_id: _,
+            channel_id,
+            message_id,
+            content,
+            stdin,
+            file,
+            markdown,
+            html,
+        } => {
+            let html = edited_html(content, stdin, file, markdown, html)?;
+            edit(config, &channel_id, &message_id, &html).await
         }
         TeamsSubcommand::Delete {
             team_id,

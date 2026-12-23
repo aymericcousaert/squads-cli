@@ -7,6 +7,7 @@ use anyhow::{anyhow, Context, Result};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::Client;
 
+use super::edit::message_edit;
 use super::region::{self, Region};
 use super::{
     gen_skype_token, gen_token, renew_refresh_token, SCOPE_CHATSVCAGG, SCOPE_GRAPH, SCOPE_IC3,
@@ -1678,6 +1679,62 @@ impl TeamsClient {
             let status = res.status();
             let body = res.text().await?;
             Err(anyhow!("Failed to create chat: {} - {}", status, body))
+        }
+    }
+
+    /// Where one message lives, in a chat or a channel.
+    async fn message_url(&self, conversation_id: &str, message_id: &str) -> String {
+        format!(
+            "{}/conversations/{}/messages/{}",
+            self.regional().await.chatsvc_base(),
+            urlencoding::encode(conversation_id),
+            urlencoding::encode(message_id)
+        )
+    }
+
+    /// Replace the text of a message you sent, in a chat or a channel.
+    ///
+    /// The message is read first: an edit has to send its files, images and
+    /// quote again. Returns the names the new text no longer mentions.
+    pub async fn edit_message(
+        &self,
+        conversation_id: &str,
+        message_id: &str,
+        html: &str,
+    ) -> Result<Vec<String>> {
+        let token = self.get_token(SCOPE_IC3).await?;
+        let me = self.get_me().await?;
+        let url = self.message_url(conversation_id, message_id).await;
+
+        let res = self.http.get(&url).bearer_auth(&token.value).send().await?;
+        let status = res.status();
+        if !status.is_success() {
+            let body = res.text().await?;
+            // An id older than the chat answers 403 with this code, not 404.
+            if status.as_u16() == 404 || body.contains("MessageIdNotInAllowedRange") {
+                return Err(anyhow!("Message {message_id} not found"));
+            }
+            return Err(anyhow!("Failed to read message: {} - {}", status, body));
+        }
+        let original: serde_json::Value = res.json().await.context("Failed to parse message")?;
+
+        let now = chrono::Utc::now().timestamp_millis();
+        let edit = message_edit(&original, &me.id, html, now)?;
+
+        let res = self
+            .http
+            .put(&url)
+            .bearer_auth(&token.value)
+            .json(&edit.body)
+            .send()
+            .await?;
+
+        if res.status().is_success() {
+            Ok(edit.dropped_mentions)
+        } else {
+            let status = res.status();
+            let body = res.text().await?;
+            Err(anyhow!("Failed to edit message: {} - {}", status, body))
         }
     }
 

@@ -105,6 +105,10 @@ squads-cli chats send <chat-id> --attachment ./report.pdf "The report"
 # Reply to a message (with citation fallback for 1:1 chats)
 squads-cli chats reply <chat-id> --message-id <msg-id> "My reply"
 
+# Edit a message you sent (also takes --markdown, --html, --stdin and --file)
+# The reply quote, images and files stay. Write "@Name" again to keep a mention
+squads-cli chats edit <chat-id> <msg-id> "The corrected text"
+
 # React to a message (full support for Teams emojis by name or character)
 squads-cli chats react <chat-id> --message-id <msg-id> unicornhead
 squads-cli chats react <chat-id> --message-id <msg-id> 🦄

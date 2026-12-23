@@ -3,6 +3,7 @@
 
 pub mod auth;
 pub mod client;
+mod edit;
 pub mod emoji;
 pub mod presence;
 pub mod region;
