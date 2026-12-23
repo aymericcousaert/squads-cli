@@ -37,6 +37,10 @@ Search across both Mail and Calendar simultaneously.
   - Neither works in the Notes chat (`48:notes`): Graph cannot reach it.
 - **Reply**: `squads-cli chats reply <chat-id> --message-id <msg-id> "<content>"`
   - Support for `--markdown`.
+- **Edit**: `squads-cli chats edit <chat-id> <msg-id> "<content>"` (only a message you sent)
+  - Support for `--markdown`, `--html`, `--stdin` and `--file <path>`.
+  - The content replaces the whole text. The reply quote, images and attached files stay.
+  - Write `@Name` again to keep someone the message already mentions. The command names the mentions it removed. A name the message did not mention before stays plain text.
 - **React**: `squads-cli chats react <chat-id> --message-id <msg-id> <reaction>` (Supports all Teams emojis by name like `unicornhead`, `meltingface`, or characters like `🦄`, and your tenant's own emotes by their key). Use `--remove` to take one back.
 - **View Reactions**: `squads-cli chats reactions <chat-id> --message-id <msg-id>` (see who reacted to a message)
 - **Read Receipts**: `squads-cli chats receipts <chat-id>` (how far each member has read, as a message id). With `--format json` each row carries the raw `reaction` key, the `label` to draw, and an `object_id` on a custom emote only. No reactions prints `[]`.
@@ -84,6 +88,8 @@ Search across both Mail and Calendar simultaneously.
   - Support for `--subject`, `--markdown`, `--html` (raw HTML), and `--stdin`.
 - **Reply in Channel**: `squads-cli teams reply <team-id> <channel-id> --message-id <id> "<reply>"`
   - Support for `--markdown`, `--html`, and `--stdin`.
+- **Edit in Channel**: `squads-cli teams edit <team-id> <channel-id> --message-id <id> "<content>"`
+  - Same options and rules as `chats edit`.
 - **React in Channel**: `squads-cli teams react <team-id> <channel-id> --message-id <id> <reaction>`
   - Reactions: like, heart, laugh, surprised, sad, angry, skull, hourglass
   - Use `--remove` to remove a reaction

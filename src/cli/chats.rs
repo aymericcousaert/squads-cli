@@ -13,8 +13,8 @@ use crate::names::{chat_title, resolve_member_names};
 use crate::types::Chat;
 
 use super::notes::NOTES_CHAT_ID;
-use super::output::{print_error, print_output, print_single, print_success};
-use super::utils::{html_escape, markdown_to_html, strip_html, truncate};
+use super::output::{print_error, print_output, print_single, print_success, print_warning};
+use super::utils::{edited_html, html_escape, markdown_to_html, strip_html, truncate};
 use super::OutputFormat;
 
 #[derive(Args, Debug)]
@@ -147,6 +147,39 @@ pub enum ChatsSubcommand {
         #[arg(long)]
         html: bool,
     },
+
+    /// Edit a message you sent
+    Edit {
+        /// Chat ID
+        chat_id: String,
+
+        /// Message ID to edit
+        message_id: String,
+
+        /// New message content
+        #[arg(
+            required_unless_present_any = ["stdin", "file"],
+            conflicts_with_all = ["stdin", "file"]
+        )]
+        content: Option<String>,
+
+        /// Read message from stdin
+        #[arg(short, long, conflicts_with = "file")]
+        stdin: bool,
+
+        /// Read message from file
+        #[arg(long)]
+        file: Option<String>,
+
+        /// Treat message as Markdown and convert to HTML
+        #[arg(short, long, conflicts_with = "html")]
+        markdown: bool,
+
+        /// Send raw HTML without escaping
+        #[arg(long)]
+        html: bool,
+    },
+
     /// Delete a message
     Delete {
         /// Chat ID
@@ -427,6 +460,18 @@ pub async fn execute(cmd: ChatsCommand, config: &Config, format: OutputFormat) -
             markdown,
             html,
         } => reply(config, &chat_id, &message_id, &content, markdown, html).await,
+        ChatsSubcommand::Edit {
+            chat_id,
+            message_id,
+            content,
+            stdin,
+            file,
+            markdown,
+            html,
+        } => {
+            let html = edited_html(content, stdin, file, markdown, html)?;
+            edit(config, &chat_id, &message_id, &html).await
+        }
         ChatsSubcommand::Delete {
             chat_id,
             message_id,
@@ -1145,6 +1190,23 @@ async fn reply(
         .reply_to_message(chat_id, message_id, &html_body)
         .await?;
     print_success("Reply sent");
+    Ok(())
+}
+
+pub(super) async fn edit(
+    config: &Config,
+    conversation_id: &str,
+    message_id: &str,
+    html: &str,
+) -> Result<()> {
+    let client = TeamsClient::new(config)?;
+    let dropped = client
+        .edit_message(conversation_id, message_id, html)
+        .await?;
+    print_success("Message edited");
+    if !dropped.is_empty() {
+        print_warning(&format!("No longer mentioned: {}", dropped.join(", ")));
+    }
     Ok(())
 }
 

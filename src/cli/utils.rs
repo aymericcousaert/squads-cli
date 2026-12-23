@@ -1,3 +1,6 @@
+use std::io::{self, Read};
+
+use anyhow::{bail, Context, Result};
 use markdown;
 
 pub fn truncate(s: &str, max_len: usize) -> String {
@@ -109,6 +112,39 @@ pub fn markdown_to_html(content: &str) -> String {
         },
     )
     .unwrap_or_else(|_| content.to_string())
+}
+
+/// The new text of an edited message, from the command line, stdin or a file,
+/// as the HTML Teams stores.
+pub fn edited_html(
+    content: Option<String>,
+    stdin: bool,
+    file: Option<String>,
+    markdown: bool,
+    html: bool,
+) -> Result<String> {
+    let content = if let Some(content) = content {
+        content
+    } else if stdin {
+        let mut buffer = String::new();
+        io::stdin().read_to_string(&mut buffer)?;
+        buffer.trim().to_string()
+    } else if let Some(file) = file {
+        std::fs::read_to_string(&file).with_context(|| format!("Cannot read {file}"))?
+    } else {
+        bail!("No message provided. Use --stdin or --file, or provide message as argument.");
+    };
+
+    if content.trim().is_empty() {
+        bail!("Message cannot be empty");
+    }
+    Ok(if html {
+        content
+    } else if markdown {
+        markdown_to_html(&content)
+    } else {
+        format!("<p>{}</p>", html_escape(&content))
+    })
 }
 
 /// Turning Teams message HTML into readable text.
@@ -391,5 +427,34 @@ pub mod message {
             let html = "<p>bonjour</p>";
             assert_eq!(rewrite_images(html, stub), html);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn html_of(content: &str, markdown: bool, html: bool) -> String {
+        edited_html(Some(content.to_string()), false, None, markdown, html).unwrap()
+    }
+
+    #[test]
+    fn an_edit_reads_text_markdown_and_html() {
+        assert_eq!(
+            html_of("<b>a</b>", false, false),
+            "<p>&lt;b&gt;a&lt;/b&gt;</p>"
+        );
+        assert_eq!(html_of("**a**", true, false), "<p><strong>a</strong></p>");
+        assert_eq!(html_of("<b>a</b>", false, true), "<b>a</b>");
+    }
+
+    #[test]
+    fn an_edit_needs_content() {
+        for content in [None, Some(String::new()), Some(" \n".to_string())] {
+            assert!(edited_html(content, false, None, false, false).is_err());
+        }
+        let missing = Some("/no/such/file".to_string());
+        let error = edited_html(None, false, missing, false, false).unwrap_err();
+        assert!(error.to_string().contains("/no/such/file"));
     }
 }

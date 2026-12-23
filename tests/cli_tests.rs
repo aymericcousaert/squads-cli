@@ -108,6 +108,36 @@ fn test_teams_post_content_rules() {
         .code(2);
 }
 
+/// Test both edit commands need one source of content, and one format
+#[test]
+fn test_edit_content_rules() {
+    let chat = ["chats", "edit", "c", "m"].as_slice();
+    let channel = ["teams", "edit", "t", "c", "--message-id", "m"].as_slice();
+    for base in [chat, channel] {
+        for extra in [
+            [].as_slice(),
+            &["hi", "--stdin"],
+            &["hi", "--file", "f"],
+            &["--stdin", "--file", "f"],
+            &["hi", "--html", "--markdown"],
+        ] {
+            let mut cmd = Command::cargo_bin("squads-cli").unwrap();
+            cmd.args(base).args(extra).assert().code(2);
+        }
+    }
+}
+
+/// Test an empty edit is refused before anything is sent
+#[test]
+fn test_edit_refuses_empty_content() {
+    let mut cmd = Command::cargo_bin("squads-cli").unwrap();
+    cmd.args(["chats", "edit", "c", "m", "--stdin"])
+        .write_stdin("  ")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Message cannot be empty"));
+}
+
 /// Test sheets subcommand help
 #[test]
 fn test_sheets_help() {
