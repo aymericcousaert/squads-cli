@@ -37,7 +37,15 @@ pub struct MessageEdit {
 }
 
 /// Build the edit of `original`, the message as the chat service returns it.
-pub fn message_edit(original: &Value, my_id: &str, html: &str, now_ms: i64) -> Result<MessageEdit> {
+///
+/// An image the new text does not hold is kept, unless `remove_images` is set.
+pub fn message_edit(
+    original: &Value,
+    my_id: &str,
+    html: &str,
+    remove_images: bool,
+    now_ms: i64,
+) -> Result<MessageEdit> {
     let message_id = original["id"]
         .as_str()
         .ok_or_else(|| anyhow!("Message not found"))?;
@@ -59,7 +67,7 @@ pub fn message_edit(original: &Value, my_id: &str, html: &str, now_ms: i64) -> R
 
     let mut body = json!({
         "id": message_id,
-        "content": keep_quotes_and_images(old_html, &content),
+        "content": keep_quotes_and_images(old_html, &content, remove_images),
         "messagetype": "RichText/Html",
         "contenttype": "text",
         "properties": properties,
@@ -129,7 +137,7 @@ fn has_text(html: &str) -> bool {
 
 /// Put the old message's quotes, pictures and attachment markers around the new
 /// text, each on the side of the text it was on.
-fn keep_quotes_and_images(old: &str, new: &str) -> String {
+fn keep_quotes_and_images(old: &str, new: &str, remove_images: bool) -> String {
     let new_has_quote = QUOTES.iter().any(|kind| new.contains(kind));
     let mut before = String::new();
     let mut after = String::new();
@@ -169,7 +177,11 @@ fn keep_quotes_and_images(old: &str, new: &str) -> String {
                     quote = Some((whole.start(), 1));
                     continue;
                 }
-                "img" if !is_emoji(attributes) && !carries_image(new, attributes) => {
+                "img"
+                    if !remove_images
+                        && !is_emoji(attributes)
+                        && !carries_image(new, attributes) =>
+                {
                     format!("<p>{}</p>", whole.as_str())
                 }
                 "attachment" if !new.contains(whole.as_str()) => {
@@ -295,11 +307,11 @@ mod tests {
     }
 
     fn edited(original: &Value, html: &str) -> MessageEdit {
-        message_edit(original, "me", html, 1_700_000_000_005).expect("should be editable")
+        message_edit(original, "me", html, false, 1_700_000_000_005).expect("should be editable")
     }
 
     fn refusal(original: &Value, html: &str) -> String {
-        message_edit(original, "me", html, 1)
+        message_edit(original, "me", html, false, 1)
             .unwrap_err()
             .to_string()
     }
@@ -386,6 +398,17 @@ mod tests {
             edited(&original, &placed).body["content"],
             format!("<p>{first}</p>{placed}")
         );
+    }
+
+    #[test]
+    fn removed_images_go_and_the_quote_and_placed_ones_stay() {
+        let first = r#"<img src="https://x/a.png">"#;
+        let last = r#"<img src="https://x/b.png">"#;
+        let original = mine(&format!("{REPLY}<p>{first}</p><p>old</p><p>{last}</p>"));
+        let new = format!("<p>one</p><p>{last}</p><p>two</p>");
+
+        let edit = message_edit(&original, "me", &new, true, 1).unwrap();
+        assert_eq!(edit.body["content"], format!("{REPLY}{new}"));
     }
 
     fn mentioning_ada() -> Value {

@@ -80,6 +80,20 @@ fn test_teams_help() {
         .stdout(predicate::str::contains("Teams operations"));
 }
 
+/// Test chats reply needs content or --image, and refuses what is not an image
+#[test]
+fn test_chats_reply_content_rules() {
+    let base = ["chats", "reply", "c", "--message-id", "m"];
+    let mut cmd = Command::cargo_bin("squads-cli").unwrap();
+    cmd.args(base).assert().code(2);
+    let mut cmd = Command::cargo_bin("squads-cli").unwrap();
+    cmd.args(base)
+        .args(["--image", "notes.pdf"])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("Not a png, jpg or gif image"));
+}
+
 /// Test teams reply needs content or --stdin, but not both
 #[test]
 fn test_teams_reply_content_rules() {

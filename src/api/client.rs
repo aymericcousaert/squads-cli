@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Context, Result};
+use regex::{Captures, Regex};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::Client;
 
@@ -152,6 +153,87 @@ impl InlineImage {
             _ => None,
         }
     }
+}
+
+/// An image in Teams' store, ready for a message to show.
+struct StoredImage {
+    id: String,
+    url: String,
+}
+
+impl StoredImage {
+    /// The tag Teams writes for a pasted screenshot, left open.
+    fn tag(&self) -> String {
+        format!(
+            r#"<img itemscope itemtype="http://schema.skype.com/AMSImage" itemid="{id}" src="{url}""#,
+            url = escape_attribute(&self.url),
+            id = escape_attribute(&self.id),
+        )
+    }
+}
+
+/// An `<img>` whose `src` is `cid:` and a number, up to the end of that `src`.
+/// The attributes written before it are the first group.
+static NUMBERED_IMAGE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)<img\b((?:[^>"']|"[^"]*"|'[^']*')*?)\ssrc\s*=\s*(?:"cid:(\d+)"|'cid:(\d+)')"#)
+        .unwrap()
+});
+
+fn image_number(found: &Captures) -> Option<usize> {
+    found.get(2).or(found.get(3))?.as_str().parse().ok()
+}
+
+/// Refuse content that names an image it was not given: it would reach the
+/// chat as a broken picture. To call before anything is uploaded.
+pub fn check_image_numbers(content: &str, count: usize) -> Result<()> {
+    for found in NUMBERED_IMAGE.captures_iter(content) {
+        if !image_number(&found).is_some_and(|n| (1..=count).contains(&n)) {
+            return Err(anyhow!(
+                "No image for {}>: {} given with --image, counted from cid:1",
+                &found[0],
+                count
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Put images where the content asks for them: `<img src="cid:1">` is the first
+/// one. Those it does not name go under it. The tags come open, so the other
+/// attributes the content gives an image, its size for one, stay on it.
+fn place_images(content: &str, tags: &[String]) -> String {
+    let mut placed = vec![false; tags.len()];
+    let mut body = NUMBERED_IMAGE
+        .replace_all(content, |found: &Captures| {
+            let index = image_number(found).and_then(|n| n.checked_sub(1));
+            match index.and_then(|i| Some((i, tags.get(i)?))) {
+                Some((index, tag)) => {
+                    placed[index] = true;
+                    format!("{tag}{}", &found[1])
+                }
+                None => found[0].to_string(),
+            }
+        })
+        .into_owned();
+    for (tag, _) in tags.iter().zip(&placed).filter(|(_, placed)| !**placed) {
+        body.push_str(&format!(r#"<p>{tag} alt="image"></p>"#));
+    }
+    body
+}
+
+/// Version header the image store wants on every upload.
+const AMS_CLIENT_VERSION: &str = "1415/1.0.0.2018090100";
+
+/// How much of a file goes in one request. Graph wants a multiple of 320 KiB
+/// and under 60 MiB.
+const UPLOAD_PART: u64 = 32 * 320 * 1024;
+
+/// The first and last byte of every part of a file, in order.
+fn upload_parts(size: u64) -> impl Iterator<Item = (u64, u64)> {
+    (0..size.div_ceil(UPLOAD_PART)).map(move |n| {
+        let start = n * UPLOAD_PART;
+        (start, (start + UPLOAD_PART).min(size) - 1)
+    })
 }
 
 /// Above this size a single PUT is refused and Graph wants an upload session.
@@ -1361,39 +1443,22 @@ impl TeamsClient {
             .cloned()
     }
 
-    /// Upload a file to the sender's OneDrive, then share it with the organisation.
-    ///
-    /// A chat attachment is a reference, never the bytes: Teams keeps the file in
-    /// the sender's drive and the message only points at it. Without the sharing
-    /// link the recipient sees an attachment they cannot open.
-    pub async fn upload_chat_file(&self, path: &std::path::Path) -> Result<SharedFile> {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .ok_or_else(|| anyhow!("Not a file: {}", path.display()))?;
-        // Check the size first: reading a huge file only to reject it would load
-        // the whole thing into memory.
-        let size = std::fs::metadata(path)
-            .with_context(|| format!("Cannot read {}", path.display()))?
-            .len();
-        if size > MAX_SIMPLE_UPLOAD {
-            return Err(anyhow!(
-                "{} is {:.1} MB; files over 4 MB need an upload session, which is not implemented",
-                name,
-                size as f64 / 1024.0 / 1024.0
-            ));
-        }
+    /// One request, for a file Graph takes in one.
+    async fn upload_whole(
+        &self,
+        path: &std::path::Path,
+        folder: &str,
+        name: &str,
+    ) -> Result<serde_json::Value> {
         let bytes =
             std::fs::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
-
         let token = self.get_token(SCOPE_GRAPH).await?;
-        let folder = self.chat_files_folder().await;
         // Rename on conflict: replacing would rewrite the file an earlier message
         // already points at.
         let url = format!(
             "https://graph.microsoft.com/v1.0/me/drive/root:/{}/{}:/content?@microsoft.graph.conflictBehavior=rename",
-            urlencoding::encode(&folder),
-            urlencoding::encode(&name)
+            urlencoding::encode(folder),
+            urlencoding::encode(name)
         );
 
         let res = self
@@ -1411,7 +1476,116 @@ impl TeamsClient {
             return Err(anyhow!("Failed to upload {}: {} - {}", name, status, body));
         }
 
-        let item: serde_json::Value = res.json().await.context("Failed to parse driveItem")?;
+        res.json().await.context("Failed to parse driveItem")
+    }
+
+    /// An upload session, for a file too large for one request. Read a part at
+    /// a time, so a large file never sits in memory whole.
+    async fn upload_in_parts(
+        &self,
+        path: &std::path::Path,
+        folder: &str,
+        name: &str,
+        size: u64,
+    ) -> Result<serde_json::Value> {
+        use std::io::Read;
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Session {
+            upload_url: String,
+        }
+
+        let mut file =
+            std::fs::File::open(path).with_context(|| format!("Cannot read {}", path.display()))?;
+        let token = self.get_token(SCOPE_GRAPH).await?;
+        let res = self
+            .http
+            .post(format!(
+                "https://graph.microsoft.com/v1.0/me/drive/root:/{}/{}:/createUploadSession",
+                urlencoding::encode(folder),
+                urlencoding::encode(name)
+            ))
+            .bearer_auth(&token.value)
+            .json(&serde_json::json!({
+                "item": { "@microsoft.graph.conflictBehavior": "rename", "name": name }
+            }))
+            .send()
+            .await?;
+        if !res.status().is_success() {
+            let status = res.status();
+            let body = res.text().await.unwrap_or_default();
+            return Err(anyhow!("Failed to upload {}: {} - {}", name, status, body));
+        }
+        let session: Session = res.json().await.context("Failed to start the upload")?;
+
+        for (start, end) in upload_parts(size) {
+            let mut part = vec![0; (end - start + 1) as usize];
+            file.read_exact(&mut part)
+                .with_context(|| format!("{} changed while it was uploading", path.display()))?;
+            // The address is the key: Graph refuses a token beside it.
+            let res = self
+                .http
+                .put(&session.upload_url)
+                .header("content-range", format!("bytes {start}-{end}/{size}"))
+                .body(part)
+                .send()
+                .await?;
+            let status = res.status();
+            if !status.is_success() {
+                let body = res.text().await.unwrap_or_default();
+                return Err(anyhow!("Failed to upload {}: {} - {}", name, status, body));
+            }
+            if end + 1 == size {
+                let item: serde_json::Value =
+                    res.json().await.context("Failed to parse driveItem")?;
+                return self.with_etag(item).await;
+            }
+        }
+        Err(anyhow!("{} is empty", name))
+    }
+
+    /// The attachment is keyed on the eTag, which the end of an upload session
+    /// is not promised to carry.
+    async fn with_etag(&self, item: serde_json::Value) -> Result<serde_json::Value> {
+        let Some(id) = item["id"].as_str().filter(|_| item["eTag"].is_null()) else {
+            return Ok(item);
+        };
+        let token = self.get_token(SCOPE_GRAPH).await?;
+        let res = self
+            .http
+            .get(format!(
+                "https://graph.microsoft.com/v1.0/me/drive/items/{id}"
+            ))
+            .bearer_auth(&token.value)
+            .send()
+            .await?;
+        if !res.status().is_success() {
+            return Ok(item);
+        }
+        res.json().await.context("Failed to parse driveItem")
+    }
+
+    /// Upload a file to the sender's OneDrive, then share it with the organisation.
+    ///
+    /// A chat attachment is a reference, never the bytes: Teams keeps the file in
+    /// the sender's drive and the message only points at it. Without the sharing
+    /// link the recipient sees an attachment they cannot open.
+    pub async fn upload_chat_file(&self, path: &std::path::Path) -> Result<SharedFile> {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .ok_or_else(|| anyhow!("Not a file: {}", path.display()))?;
+        let size = std::fs::metadata(path)
+            .with_context(|| format!("Cannot read {}", path.display()))?
+            .len();
+
+        let folder = self.chat_files_folder().await;
+        let item = if size > MAX_SIMPLE_UPLOAD {
+            self.upload_in_parts(path, &folder, &name, size).await?
+        } else {
+            self.upload_whole(path, &folder, &name).await?
+        };
         let item_id = item["id"]
             .as_str()
             .ok_or_else(|| anyhow!("Upload returned no item id"))?
@@ -1484,21 +1658,20 @@ impl TeamsClient {
 
         // Each attachment needs its own placeholder in the body, or Teams shows
         // the message without the file.
-        let mut body = content.to_string();
+        let mut tags = Vec::with_capacity(images.len());
         // Teams stores each hosted content as its own image, the way it stores
         // a pasted screenshot, and rewrites the `src` to point at it.
         let mut hosted = Vec::with_capacity(images.len());
         for (index, image) in images.iter().enumerate() {
             let id = index + 1;
-            body.push_str(&format!(
-                "<p><img src=\"../hostedContents/{id}/$value\"></p>"
-            ));
+            tags.push(format!("<img src=\"../hostedContents/{id}/$value\""));
             hosted.push(serde_json::json!({
                 "@microsoft.graph.temporaryId": id.to_string(),
                 "contentBytes": base64::engine::general_purpose::STANDARD.encode(&image.bytes),
                 "contentType": image.content_type,
             }));
         }
+        let mut body = place_images(content, &tags);
         for file in files {
             body.push_str(&format!("<attachment id=\"{}\"></attachment>", file.id));
         }
@@ -1547,6 +1720,19 @@ impl TeamsClient {
         content: &str,
         subject: Option<&str>,
     ) -> Result<String> {
+        self.send_message_showing(conversation_id, content, subject, &[])
+            .await
+    }
+
+    /// `send_message` for HTML that shows stored images. Each has to be named
+    /// beside the content too, in `amsreferences`.
+    async fn send_message_showing(
+        &self,
+        conversation_id: &str,
+        content: &str,
+        subject: Option<&str>,
+        images: &[StoredImage],
+    ) -> Result<String> {
         let token = self.get_token(SCOPE_IC3).await?;
         let me = self.get_me().await?;
 
@@ -1584,7 +1770,7 @@ impl TeamsClient {
             "call_id": "",
             "state": 0,
             "version": "0",
-            "amsreferences": [],
+            "amsreferences": images.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
             "properties": {
                 "importance": "",
                 "subject": subject,
@@ -1701,6 +1887,7 @@ impl TeamsClient {
         conversation_id: &str,
         message_id: &str,
         html: &str,
+        remove_images: bool,
     ) -> Result<Vec<String>> {
         let token = self.get_token(SCOPE_IC3).await?;
         let me = self.get_me().await?;
@@ -1719,7 +1906,7 @@ impl TeamsClient {
         let original: serde_json::Value = res.json().await.context("Failed to parse message")?;
 
         let now = chrono::Utc::now().timestamp_millis();
-        let edit = message_edit(&original, &me.id, html, now)?;
+        let edit = message_edit(&original, &me.id, html, remove_images, now)?;
 
         let res = self
             .http
@@ -1801,20 +1988,102 @@ impl TeamsClient {
         }
     }
 
-    /// Send a reply in a thread
-    /// Note: Graph API replies don't work for 1:1 chats, so we fall back to
-    /// sending a regular message with quoted content
+    /// Send a message with images in it, without Graph: for a reply, and for
+    /// the Notes chat, which Graph cannot reach.
+    pub async fn send_message_with_images(
+        &self,
+        chat_id: &str,
+        content: &str,
+        images: &[InlineImage],
+    ) -> Result<String> {
+        let mut stored = Vec::with_capacity(images.len());
+        for image in images {
+            stored.push(self.store_image(chat_id, image).await?);
+        }
+        let tags: Vec<String> = stored.iter().map(StoredImage::tag).collect();
+        let body = place_images(content, &tags);
+        self.send_message_showing(chat_id, &body, None, &stored)
+            .await
+    }
+
+    /// Put an image in Teams' store, readable by everyone in the chat.
+    async fn store_image(&self, chat_id: &str, image: &InlineImage) -> Result<StoredImage> {
+        #[derive(serde::Deserialize)]
+        struct Created {
+            id: String,
+        }
+
+        let token = self.get_token(SCOPE_IC3).await?;
+        let base = self.regional().await.ams_objects_url();
+        let extension = image.content_type.trim_start_matches("image/");
+        let res = self
+            .http
+            .post(format!("{base}/"))
+            .bearer_auth(&token.value)
+            .header("x-ms-client-version", AMS_CLIENT_VERSION)
+            .json(&serde_json::json!({
+                "type": "pish/image",
+                "permissions": { chat_id: ["read"] },
+                "sharingMode": "Inline",
+                "filename": format!("image.{extension}"),
+            }))
+            .send()
+            .await?;
+        if !res.status().is_success() {
+            let status = res.status();
+            let body = res.text().await.unwrap_or_default();
+            return Err(anyhow!("Failed to upload image: {} - {}", status, body));
+        }
+        let Created { id } = res.json().await.context("Failed to upload image")?;
+
+        let object = format!("{base}/{}", urlencoding::encode(&id));
+        let size = image.bytes.len();
+        let res = self
+            .http
+            .put(format!("{object}/content/imgpsh"))
+            .bearer_auth(&token.value)
+            .header("x-ms-client-version", AMS_CLIENT_VERSION)
+            .header("content-type", "application/octet-stream")
+            .header(
+                "content-range",
+                format!("bytes 0-{}/{size}", size.saturating_sub(1)),
+            )
+            .body(image.bytes.clone())
+            .send()
+            .await?;
+        if !res.status().is_success() {
+            let status = res.status();
+            let body = res.text().await.unwrap_or_default();
+            return Err(anyhow!("Failed to upload image: {} - {}", status, body));
+        }
+
+        // The plain view is a still, even of a GIF.
+        let view = if image.content_type == "image/gif" {
+            "imgpsh_fullsize_anim"
+        } else {
+            "imgpsh_fullsize"
+        };
+        Ok(StoredImage {
+            url: format!("{object}/views/{view}"),
+            id,
+        })
+    }
+
     /// Reply to a chat message, quoting it the way Teams does.
     ///
     /// A reply is an ordinary message whose HTML opens with a
     /// `schema.skype.com/Reply` blockquote naming the message it answers.
     /// There is no reply endpoint for a chat: Graph has one for a channel
     /// (`teams reply`), and pointing it at a chat answers 404.
+    ///
+    /// Images go through Teams' own store: Graph, which `send_message_with_files`
+    /// uses, is not known to keep the quote.
     pub async fn reply_to_message(
         &self,
         chat_id: &str,
         reply_to_id: &str,
         content: &str,
+        images: &[InlineImage],
     ) -> Result<()> {
         let conversations = self.get_conversations(chat_id, None).await?;
         let original = conversations
@@ -1833,7 +2102,8 @@ impl TeamsClient {
             ),
             content
         );
-        self.send_message(chat_id, &body, None).await?;
+        self.send_message_with_images(chat_id, &body, images)
+            .await?;
         Ok(())
     }
 
@@ -3837,6 +4107,28 @@ mod token_tests {
 }
 
 #[cfg(test)]
+mod upload_tests {
+    use super::{upload_parts, UPLOAD_PART};
+
+    #[test]
+    fn parts_cover_the_file_once_and_only_the_last_is_short() {
+        assert_eq!(UPLOAD_PART % (320 * 1024), 0);
+        assert_eq!(
+            upload_parts(2 * UPLOAD_PART + 5).collect::<Vec<_>>(),
+            [
+                (0, UPLOAD_PART - 1),
+                (UPLOAD_PART, 2 * UPLOAD_PART - 1),
+                (2 * UPLOAD_PART, 2 * UPLOAD_PART + 4),
+            ]
+        );
+        assert_eq!(
+            upload_parts(UPLOAD_PART).collect::<Vec<_>>(),
+            [(0, UPLOAD_PART - 1)]
+        );
+    }
+}
+
+#[cfg(test)]
 mod reply_tests {
     use super::*;
 
@@ -3860,6 +4152,62 @@ mod reply_tests {
                 r#"<p itemprop="preview">ah bon wtf</p></blockquote>"#,
             )
         );
+    }
+
+    #[test]
+    fn a_stored_image_is_written_as_teams_writes_a_pasted_one() {
+        let image = StoredImage {
+            id: "0-weu-d1-a\"b".into(),
+            url: "https://eu-prod.asyncgw.teams.microsoft.com/v1/objects/x/views/imgpsh_fullsize"
+                .into(),
+        };
+        assert_eq!(
+            image.tag(),
+            concat!(
+                r#"<img itemscope itemtype="http://schema.skype.com/AMSImage" "#,
+                r#"itemid="0-weu-d1-a&quot;b" "#,
+                r#"src="https://eu-prod.asyncgw.teams.microsoft.com/v1/objects/x/views/imgpsh_fullsize""#,
+            )
+        );
+    }
+
+    #[test]
+    fn images_go_where_the_content_names_them_and_the_rest_under_it() {
+        let tags = [r#"<img src="A""#, r#"<img src="B""#, r#"<img src="C""#].map(String::from);
+        assert_eq!(
+            place_images(
+                r#"<p>one</p><p><img src="cid:2" width="4"></p><p>two</p><img src="cid:1">"#,
+                &tags
+            ),
+            concat!(
+                r#"<p>one</p><p><img src="B" width="4"></p><p>two</p><img src="A">"#,
+                r#"<p><img src="C" alt="image"></p>"#,
+            )
+        );
+        assert_eq!(place_images("<p>one</p>", &[]), "<p>one</p>");
+    }
+
+    #[test]
+    fn an_image_is_found_however_its_tag_is_written() {
+        let tags = [r#"<img src="A""#.to_string()];
+        for (content, expected) in [
+            (
+                r#"<img alt="a > b" src="cid:1" width="4">"#,
+                r#"<img src="A" alt="a > b" width="4">"#,
+            ),
+            ("<IMG src='cid:1'/>", r#"<img src="A"/>"#),
+        ] {
+            assert_eq!(place_images(content, &tags), expected);
+        }
+    }
+
+    #[test]
+    fn content_may_only_name_images_it_was_given() {
+        let content = r#"<img src="cid:2"><img src="https://example.com/a.png">"#;
+        assert!(check_image_numbers(content, 2).is_ok());
+        assert!(check_image_numbers(content, 1).is_err());
+        assert!(check_image_numbers(r#"<img src="cid:0">"#, 1).is_err());
+        assert!(check_image_numbers("&lt;img src=&quot;cid:9&quot;&gt;", 0).is_ok());
     }
 
     /// The quote is one line. A whole message repeated in it would be read

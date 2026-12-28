@@ -33,13 +33,16 @@ Search across both Mail and Calendar simultaneously.
   - If multiple users match, shows them and asks for more specific name/email
   - Support for `--markdown` and `--stdin`.
   - **Image in the message**: `--image <path>` (png, jpg, gif; can be repeated). It shows in the message, the way a pasted screenshot does: `squads-cli chats send <chat-id> --image ./screen.png "Here it is"`
+    - Images go under the text. To place them, use `--html` and write `<img src="cid:1">` where the first `--image` should be, `cid:2` for the second. `chats reply` does the same.
   - **File card**: `--attachment <path>` (can be repeated) uploads to your OneDrive and posts a link. Use it for documents; an image sent this way arrives as a file to open, not as a picture.
-  - Neither works in the Notes chat (`48:notes`): Graph cannot reach it.
+  - `--attachment` does not work in the Notes chat (`48:notes`): Graph cannot reach it. `--image` does.
 - **Reply**: `squads-cli chats reply <chat-id> --message-id <msg-id> "<content>"`
+  - `--image <path>` shows an image under the reply (png, jpg, gif; repeatable). The content can then be left out.
   - Support for `--markdown`.
 - **Edit**: `squads-cli chats edit <chat-id> <msg-id> "<content>"` (only a message you sent)
   - Support for `--markdown`, `--html`, `--stdin` and `--file <path>`.
   - The content replaces the whole text. The reply quote, images and attached files stay.
+  - An image between two pieces of text moves to one side, unless the new `--html` holds its `<img>` tag (from `chats messages --format json`) where it goes. `--remove-images` removes those the new content does not hold.
   - Write `@Name` again to keep someone the message already mentions. The command names the mentions it removed. A name the message did not mention before stays plain text.
 - **React**: `squads-cli chats react <chat-id> --message-id <msg-id> <reaction>` (Supports all Teams emojis by name like `unicornhead`, `meltingface`, or characters like `🦄`, and your tenant's own emotes by their key). Use `--remove` to take one back.
 - **View Reactions**: `squads-cli chats reactions <chat-id> --message-id <msg-id>` (see who reacted to a message)

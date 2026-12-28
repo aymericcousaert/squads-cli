@@ -126,6 +126,14 @@ impl Region {
         )
     }
 
+    /// Teams' image store, where the pictures shown inside a message live.
+    pub fn ams_objects_url(&self) -> String {
+        format!(
+            "https://{}-prod.asyncgw.teams.microsoft.com/v1/objects",
+            self.code()
+        )
+    }
+
     /// Trouter websocket to use when the service gives us no reconnect URL.
     pub fn trouter_default_url(&self) -> String {
         format!("wss://go-{}.trouter.teams.microsoft.com/v4/c", self.code())

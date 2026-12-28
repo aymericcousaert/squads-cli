@@ -2,12 +2,14 @@ use std::collections::HashMap;
 use std::io::{self, Read};
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{anyhow, Context, Result};
 use clap::{Args, Subcommand, ValueEnum};
 use serde::Serialize;
 use tabled::Tabled;
 
-use crate::api::{read_upto, InlineImage, TeamsClient, BOT_MRI_PREFIX, DEFAULT_PAGE_SIZE};
+use crate::api::{
+    check_image_numbers, read_upto, InlineImage, TeamsClient, BOT_MRI_PREFIX, DEFAULT_PAGE_SIZE,
+};
 use crate::config::Config;
 use crate::names::{chat_title, resolve_member_names};
 use crate::types::Chat;
@@ -112,6 +114,9 @@ pub enum ChatsSubcommand {
 
         /// Show image(s) in the message itself, the way a pasted screenshot
         /// shows, instead of as a file card (png, jpg, gif; can be repeated)
+        ///
+        /// They go under the message. With --html, write <img src="cid:1">
+        /// where the first one should be, cid:2 for the second, and so on
         #[arg(short, long = "image")]
         images: Vec<String>,
     },
@@ -136,16 +141,24 @@ pub enum ChatsSubcommand {
         #[arg(short, long)]
         message_id: String,
 
-        /// Reply content
-        content: String,
+        /// Reply content (may be left out with --image)
+        #[arg(required_unless_present = "images")]
+        content: Option<String>,
 
         /// Treat content as Markdown and convert to HTML
-        #[arg(short, long)]
+        #[arg(long)]
         markdown: bool,
 
         /// Send raw HTML without escaping
         #[arg(long)]
         html: bool,
+
+        /// Show image(s) under the reply, the way a pasted screenshot shows
+        /// (png, jpg, gif; can be repeated)
+        ///
+        /// With --html, <img src="cid:1"> says where the first one goes
+        #[arg(short, long = "image")]
+        images: Vec<String>,
     },
 
     /// Edit a message you sent
@@ -178,6 +191,13 @@ pub enum ChatsSubcommand {
         /// Send raw HTML without escaping
         #[arg(long)]
         html: bool,
+
+        /// Remove the images the new content does not hold
+        ///
+        /// Without it they stay. Put an <img> of the message in --html to
+        /// keep that one, where you want it
+        #[arg(long, requires = "html")]
+        remove_images: bool,
     },
 
     /// Delete a message
@@ -459,7 +479,21 @@ pub async fn execute(cmd: ChatsCommand, config: &Config, format: OutputFormat) -
             content,
             markdown,
             html,
-        } => reply(config, &chat_id, &message_id, &content, markdown, html).await,
+            images,
+        } => {
+            let content = content.unwrap_or_default();
+            let images = read_images(&images)?;
+            reply(
+                config,
+                &chat_id,
+                &message_id,
+                &content,
+                markdown,
+                html,
+                &images,
+            )
+            .await
+        }
         ChatsSubcommand::Edit {
             chat_id,
             message_id,
@@ -468,9 +502,10 @@ pub async fn execute(cmd: ChatsCommand, config: &Config, format: OutputFormat) -
             file,
             markdown,
             html,
+            remove_images,
         } => {
             let html = edited_html(content, stdin, file, markdown, html)?;
-            edit(config, &chat_id, &message_id, &html).await
+            edit(config, &chat_id, &message_id, &html, remove_images).await
         }
         ChatsSubcommand::Delete {
             chat_id,
@@ -957,6 +992,7 @@ async fn send(
     } else {
         format!("<p>{}</p>", html_escape(&content))
     };
+    check_image_numbers(&html_body, images.len())?;
 
     if attachments.is_empty() && images.is_empty() {
         client
@@ -969,7 +1005,14 @@ async fn send(
     // The Notes chat only exists on the internal chat service, so Graph cannot
     // post to it. Stop before uploading anything.
     if destination.chat_id == NOTES_CHAT_ID {
-        print_error("Attachments and images are not supported in your Notes chat");
+        if !attachments.is_empty() {
+            return Err(anyhow!("Attachments are not supported in your Notes chat"));
+        }
+        let inline = read_images(&images)?;
+        client
+            .send_message_with_images(&destination.chat_id, &html_body, &inline)
+            .await?;
+        print_success(&format!("Message sent to {}", destination.label));
         return Ok(());
     }
 
@@ -977,31 +1020,9 @@ async fn send(
     // earlier files sitting in OneDrive with nothing pointing at them.
     let paths: Vec<&Path> = attachments.iter().map(Path::new).collect();
     if let Some(missing) = paths.iter().find(|p| !p.is_file()) {
-        print_error(&format!("Attachment not found: {}", missing.display()));
-        return Ok(());
+        return Err(anyhow!("Attachment not found: {}", missing.display()));
     }
-    let mut inline = Vec::with_capacity(images.len());
-    for image in &images {
-        let path = Path::new(image);
-        let Some(content_type) = InlineImage::content_type_of(path) else {
-            print_error(&format!(
-                "Not a png, jpg or gif image: {}. Send it with --attachment instead",
-                path.display()
-            ));
-            return Ok(());
-        };
-        let bytes = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                print_error(&format!("Cannot read image {}: {}", path.display(), e));
-                return Ok(());
-            }
-        };
-        inline.push(InlineImage {
-            content_type,
-            bytes,
-        });
-    }
+    let inline = read_images(&images)?;
 
     let mut files = Vec::with_capacity(paths.len());
     for path in paths {
@@ -1168,6 +1189,25 @@ async fn create(
     Ok(())
 }
 
+/// Read the images a message will show. All of them before the first upload,
+/// and an error rather than a message sent without one.
+fn read_images(paths: &[String]) -> Result<Vec<InlineImage>> {
+    paths
+        .iter()
+        .map(|path| {
+            let path = Path::new(path);
+            let content_type = InlineImage::content_type_of(path)
+                .ok_or_else(|| anyhow!("Not a png, jpg or gif image: {}", path.display()))?;
+            let bytes = std::fs::read(path)
+                .with_context(|| format!("Cannot read image {}", path.display()))?;
+            Ok(InlineImage {
+                content_type,
+                bytes,
+            })
+        })
+        .collect()
+}
+
 async fn reply(
     config: &Config,
     chat_id: &str,
@@ -1175,10 +1215,13 @@ async fn reply(
     content: &str,
     markdown: bool,
     html: bool,
+    images: &[InlineImage],
 ) -> Result<()> {
     let client = TeamsClient::new(config)?;
 
-    let html_body = if html {
+    let html_body = if content.is_empty() {
+        String::new()
+    } else if html {
         content.to_string()
     } else if markdown {
         markdown_to_html(content)
@@ -1186,8 +1229,9 @@ async fn reply(
         format!("<p>{}</p>", html_escape(content))
     };
 
+    check_image_numbers(&html_body, images.len())?;
     client
-        .reply_to_message(chat_id, message_id, &html_body)
+        .reply_to_message(chat_id, message_id, &html_body, images)
         .await?;
     print_success("Reply sent");
     Ok(())
@@ -1198,10 +1242,11 @@ pub(super) async fn edit(
     conversation_id: &str,
     message_id: &str,
     html: &str,
+    remove_images: bool,
 ) -> Result<()> {
     let client = TeamsClient::new(config)?;
     let dropped = client
-        .edit_message(conversation_id, message_id, html)
+        .edit_message(conversation_id, message_id, html, remove_images)
         .await?;
     print_success("Message edited");
     if !dropped.is_empty() {

@@ -99,15 +99,24 @@ squads-cli chats send <chat-id> "**Bold** and _italic_" --markdown
 # Show a screenshot in the message, the way a pasted one shows
 squads-cli chats send <chat-id> --image ./screen.png "Here it is"
 
+# Put the images between the words: cid:1 is the first --image, cid:2 the second
+squads-cli chats send <chat-id> --html --image ./before.png --image ./after.png \
+  '<p>Before</p><p><img src="cid:1"></p><p>After</p><p><img src="cid:2"></p>'
+
 # Share a file instead (a file card that opens the document)
 squads-cli chats send <chat-id> --attachment ./report.pdf "The report"
 
 # Reply to a message (with citation fallback for 1:1 chats)
 squads-cli chats reply <chat-id> --message-id <msg-id> "My reply"
 
+# Reply with an image under the words (the words can be left out)
+squads-cli chats reply <chat-id> --message-id <msg-id> --image ./screen.png "Like this"
+
 # Edit a message you sent (also takes --markdown, --html, --stdin and --file)
 # The reply quote, images and files stay. Write "@Name" again to keep a mention
 squads-cli chats edit <chat-id> <msg-id> "The corrected text"
+# Remove the images the new content does not hold
+squads-cli chats edit <chat-id> <msg-id> --html --remove-images "<p>Just the text</p>"
 
 # React to a message (full support for Teams emojis by name or character)
 squads-cli chats react <chat-id> --message-id <msg-id> unicornhead

@@ -142,6 +142,13 @@ pub enum TeamsSubcommand {
         /// Send raw HTML without escaping
         #[arg(long)]
         html: bool,
+
+        /// Remove the images the new content does not hold
+        ///
+        /// Without it they stay. Put an <img> of the message in --html to
+        /// keep that one, where you want it
+        #[arg(long, requires = "html")]
+        remove_images: bool,
     },
 
     /// Delete a message from a team channel
@@ -340,9 +347,10 @@ pub async fn execute(cmd: TeamsCommand, config: &Config, format: OutputFormat) -
             file,
             markdown,
             html,
+            remove_images,
         } => {
             let html = edited_html(content, stdin, file, markdown, html)?;
-            edit(config, &channel_id, &message_id, &html).await
+            edit(config, &channel_id, &message_id, &html, remove_images).await
         }
         TeamsSubcommand::Delete {
             team_id,
